@@ -47,6 +47,8 @@ jobs:
           PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL || 'https://7hubwebsolution.com/ig-media' }}
           DM_KEYWORD: ${{ vars.DM_KEYWORD || 'LINK' }}
           FORMAT_MODE: ${{ vars.FORMAT_MODE || 'alternate' }}
+          MUSIC: ${{ vars.MUSIC || 'instagram' }}
+          MUSIC_QUERY: ${{ vars.MUSIC_QUERY || 'hindi,bollywood,party,dance' }}
         run: python autopost.py
       - name: Keep a copy of the post (Actions > run > Artifacts)
         if: always()
