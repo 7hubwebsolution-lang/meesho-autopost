@@ -109,7 +109,10 @@ def pick_product(products, state):
     fresh = [p for p in products
              if key(p) not in recent or now - recent[key(p)] > timedelta(days=REPOST_AFTER_DAYS)]
     if not fresh:
-        return None
+        if DRY_RUN and products:   # test runs can re-use an already posted product for a preview
+            fresh = list(products)
+        else:
+            return None
     # earning per sale = price x commission%. Priority column (1-5) can boost a product.
     def score(p):
         return num(p.get("price")) * num(p.get("commission_percent")) / 100 * (1 + num(p.get("priority"), 0) / 5)
