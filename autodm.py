@@ -17,7 +17,8 @@ POSTED = ROOT / "posted.json"
 SENT = ROOT / "dm_sent.json"
 HOST = os.environ.get("GRAPH_HOST", "https://graph.facebook.com")
 VER = os.environ.get("GRAPH_VERSION", "v25.0")
-TOKEN = os.environ.get("IG_DM_TOKEN")
+TOKEN = os.environ.get("IG_DM_TOKEN") or os.environ.get("IG_MUSIC_TOKEN")
+IG_USER_ID = os.environ.get("IG_USER_ID", "17841412828626617")
 KEYWORD = os.environ.get("DM_KEYWORD", "LINK").strip().lower()
 OWN_USERNAME = os.environ.get("IG_USERNAME", "kd.trendybasket").lower()
 PUBLIC_REPLY = os.environ.get("DM_PUBLIC_REPLY", "1") == "1"
@@ -44,7 +45,7 @@ def load(p, default):
 
 def main():
     if not TOKEN:
-        sys.exit("Missing IG_DM_TOKEN secret.")
+        sys.exit("Missing IG_DM_TOKEN / IG_MUSIC_TOKEN secret.")
     posts = load(POSTED, {"posts": []}).get("posts", [])
     sent = load(SENT, {"comments": []})
     done = set(sent["comments"])
@@ -69,7 +70,7 @@ def main():
             if KEYWORD not in (c.get("text") or "").lower():
                 continue
             try:
-                graph("POST", "me/messages",
+                graph("POST", f"{IG_USER_ID}/messages",
                       recipient=json.dumps({"comment_id": c["id"]}),
                       message=json.dumps({"text": MSG.format(name=p["name"], link=link)}))
                 print(f"  DM sent to @{c.get('username')} for {p['name']}")
