@@ -77,7 +77,7 @@ def main():
                 count += 1
                 if PUBLIC_REPLY:
                     try:
-                        graph("POST", f"{c['id']}/replies", message="Sent you the link in DM 📩")
+                        graph("POST", f"{c['id']}/replies", message=f"Thank you @{c.get('username')}! 💜 Sent you the link in DM 📩")
                     except Exception as e:
                         print(f"    (public reply failed: {e})")
             except Exception as e:
