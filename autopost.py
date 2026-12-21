@@ -52,6 +52,8 @@ REPOST_AFTER_DAYS = int(env("REPOST_AFTER_DAYS", "45"))
 GRAPH_HOST = env("GRAPH_HOST", "https://graph.instagram.com")
 GRAPH_VERSION = env("GRAPH_VERSION", "v25.0")
 BRAND_COLOR = env("BRAND_COLOR", "#7B2CBF")
+MUSIC = env("MUSIC", "instagram").lower()          # instagram | none
+MUSIC_QUERY = env("MUSIC_QUERY", "")               # empty = Instagram's trending music
 
 FONT_DIRS = ["/usr/share/fonts/truetype/dejavu", str(ROOT / "assets")]
 def font(size, bold=True):
@@ -363,11 +365,41 @@ def graph(method, path, **params):
         raise RuntimeError(f"Instagram API error: {data['error'].get('message')}")
     return data
 
+def find_music():
+    """Pick a track from Instagram's licensed music (Instagram Audio API). Returns (id, label) or (None, reason)."""
+    if MUSIC != "instagram":
+        return None, "music off"
+    ig = env("IG_USER_ID", required=True)
+    try:
+        params = {"audio_type": "music", "user_id": ig}
+        if MUSIC_QUERY:
+            params["search_query"] = random.choice([q.strip() for q in MUSIC_QUERY.split(",") if q.strip()])
+        data = graph("GET", "ig_audio", **params).get("data", [])
+        if not data:
+            return None, "no tracks returned"
+        t = random.choice(data[:10])
+        label = f"{t.get('title', '?')} - {t.get('artist_name', t.get('display_artist', ''))}".strip(" -")
+        return t["id"], label
+    except Exception as e:
+        return None, f"music not available: {e}"
+
 def publish(media_url, caption, is_reel):
     ig = env("IG_USER_ID", required=True)
     if is_reel:
-        c = graph("POST", f"{ig}/media", media_type="REELS", video_url=media_url,
-                  caption=caption, share_to_feed="true")
+        base = dict(media_type="REELS", video_url=media_url, caption=caption, share_to_feed="true")
+        audio_id, label = find_music()
+        c = None
+        if audio_id:
+            try:
+                c = graph("POST", f"{ig}/media", **base, audio_configuration=json.dumps(
+                    {"audio_id": audio_id, "audio_volume": 100, "video_volume": 1}))
+                print(f"Music: {label}")
+            except Exception as e:
+                print(f"Could not attach music ({e}); posting without it.")
+        else:
+            print(f"Music: none ({label})")
+        if c is None:
+            c = graph("POST", f"{ig}/media", **base)
     else:
         c = graph("POST", f"{ig}/media", image_url=media_url, caption=caption)
     cid = c["id"]
@@ -411,6 +443,9 @@ def main():
     print(f"Made {out.name}")
 
     if DRY_RUN:
+        if is_reel:
+            audio_id, label = find_music()
+            print(f"Music check: {'would use ' + label if audio_id else label}")
         print("DRY_RUN: not uploading or posting.\n--- caption ---\n" + caption)
         return
     url = upload(out)
