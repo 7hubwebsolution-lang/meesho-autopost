@@ -52,13 +52,13 @@ REPOST_AFTER_DAYS = int(env("REPOST_AFTER_DAYS", "45"))
 GRAPH_HOST = env("GRAPH_HOST", "https://graph.instagram.com")
 GRAPH_VERSION = env("GRAPH_VERSION", "v25.0")
 BRAND_COLOR = env("BRAND_COLOR", "#7B2CBF")
-MUSIC = env("MUSIC", "local").lower()              # local (assets/music) | instagram | none
+MUSIC = env("MUSIC", "auto").lower()               # auto (Instagram trending, else own tracks) | local | instagram | none
 MUSIC_DIR = ROOT / "assets" / "music"
 REEL_STYLE = env("REEL_STYLE", "full")            # full (StyleSakhi-like) | card (old design)
 PREVIEW_UPLOAD = env("PREVIEW_UPLOAD", "1") == "1"  # in test runs, upload a preview copy to Hostinger
 MUSIC_QUERY = env("MUSIC_QUERY", "")               # empty = Instagram's trending music
 
-FONT_DIRS = ["/usr/share/fonts/truetype/dejavu", str(ROOT / "assets")]
+FONT_DIRS = [str(ROOT / "assets"), "/usr/share/fonts/truetype/dejavu"]
 def font(size, bold=True):
     name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
     for d in FONT_DIRS:
@@ -254,7 +254,7 @@ def make_image_post(p, imgs, out):
     return out
 
 def pick_local_music():
-    if MUSIC != "local" or not MUSIC_DIR.exists():
+    if MUSIC not in ("local", "auto") or not MUSIC_DIR.exists():
         return None
     files = [f for f in MUSIC_DIR.iterdir() if f.suffix.lower() in (".mp3", ".m4a", ".aac", ".wav", ".ogg")]
     return random.choice(files) if files else None
@@ -484,7 +484,7 @@ def graph(method, path, **params):
 
 def find_music():
     """Pick a track from Instagram's licensed music (Instagram Audio API). Returns (id, label) or (None, reason)."""
-    if MUSIC != "instagram":
+    if MUSIC not in ("instagram", "auto"):
         return None, "music off"
     ig = env("IG_USER_ID", required=True)
     try:
@@ -510,11 +510,11 @@ def publish(media_url, caption, is_reel):
             try:
                 c = graph("POST", f"{ig}/media", **base, audio_configuration=json.dumps(
                     {"audio_id": audio_id, "audio_volume": 100, "video_volume": 1}))
-                print(f"Music: {label}")
+                print(f"Instagram music: {label}")
             except Exception as e:
                 print(f"Could not attach music ({e}); posting without it.")
         else:
-            print(f"Music: none ({label})")
+            print(f"Instagram music: none ({label}); using the track inside the video")
         if c is None:
             c = graph("POST", f"{ig}/media", **base)
     else:
