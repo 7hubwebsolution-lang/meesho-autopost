@@ -22,17 +22,16 @@ concurrency:
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-          pip install -q -r requirements.txt
+      - name: Install ffmpeg
+        uses: FedericoCarboni/setup-ffmpeg@v3
+      - name: Install Python packages
+        run: pip install -q -r requirements.txt
       - name: Make and publish post
         env:
           DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
@@ -47,8 +46,8 @@ jobs:
           PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL || 'https://7hubwebsolution.com/ig-media' }}
           DM_KEYWORD: ${{ vars.DM_KEYWORD || 'LINK' }}
           FORMAT_MODE: ${{ vars.FORMAT_MODE || 'reel' }}
-          MUSIC: ${{ vars.MUSIC || 'local' }}
-          MUSIC_QUERY: ${{ vars.MUSIC_QUERY || 'hindi,bollywood,party,dance' }}
+          MUSIC: ${{ vars.MUSIC || 'auto' }}
+          MUSIC_QUERY: ${{ vars.MUSIC_QUERY || '' }}
         run: python autopost.py
       - name: Keep a copy of the post (Actions > run > Artifacts)
         if: always()
