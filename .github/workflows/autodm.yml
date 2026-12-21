@@ -21,7 +21,8 @@ jobs:
       - run: pip install -q requests
       - name: Send links to people who commented
         env:
-          IG_DM_TOKEN: ${{ secrets.IG_DM_TOKEN }}
+          IG_DM_TOKEN: ${{ secrets.IG_DM_TOKEN || secrets.IG_MUSIC_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID || '17841412828626617' }}
           GRAPH_HOST: https://graph.facebook.com
           DM_KEYWORD: ${{ vars.DM_KEYWORD || 'LINK' }}
         run: python autodm.py
