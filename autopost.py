@@ -52,7 +52,10 @@ REPOST_AFTER_DAYS = int(env("REPOST_AFTER_DAYS", "45"))
 GRAPH_HOST = env("GRAPH_HOST", "https://graph.instagram.com")
 GRAPH_VERSION = env("GRAPH_VERSION", "v25.0")
 BRAND_COLOR = env("BRAND_COLOR", "#7B2CBF")
-MUSIC = env("MUSIC", "instagram").lower()          # instagram | none
+MUSIC = env("MUSIC", "local").lower()              # local (assets/music) | instagram | none
+MUSIC_DIR = ROOT / "assets" / "music"
+REEL_STYLE = env("REEL_STYLE", "full")            # full (StyleSakhi-like) | card (old design)
+PREVIEW_UPLOAD = env("PREVIEW_UPLOAD", "1") == "1"  # in test runs, upload a preview copy to Hostinger
 MUSIC_QUERY = env("MUSIC_QUERY", "")               # empty = Instagram's trending music
 
 FONT_DIRS = ["/usr/share/fonts/truetype/dejavu", str(ROOT / "assets")]
@@ -247,6 +250,12 @@ def make_image_post(p, imgs, out):
     canvas.save(out, quality=92)
     return out
 
+def pick_local_music():
+    if MUSIC != "local" or not MUSIC_DIR.exists():
+        return None
+    files = [f for f in MUSIC_DIR.iterdir() if f.suffix.lower() in (".mp3", ".m4a", ".aac", ".wav", ".ogg")]
+    return random.choice(files) if files else None
+
 def make_reel(p, imgs, out, workdir):
     """9:16 reel: each photo slowly zooms (4s), crossfades, info panel stays on screen."""
     W, H, FPS, SEC = 1080, 1920, 30, 4
@@ -276,8 +285,14 @@ def make_reel(p, imgs, out, workdir):
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
     for s in slides:
         cmd += ["-loop", "1", "-framerate", str(FPS), "-t", str(SEC), "-i", str(s)]
-    cmd += ["-i", str(ovp), "-f", "lavfi", "-t", str(SEC * n - (n - 1) * 0.5 + 0.1),
-            "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+    dur = SEC * n - (n - 1) * 0.5
+    track = pick_local_music()
+    cmd += ["-i", str(ovp)]
+    if track:
+        print(f"Music: {track.name}")
+        cmd += ["-stream_loop", "-1", "-ss", str(random.choice([0, 4, 8])), "-i", str(track)]
+    else:
+        cmd += ["-f", "lavfi", "-t", str(dur + 0.1), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
     parts = []
     for i in range(n):
         z_in = i % 2 == 0
@@ -290,9 +305,108 @@ def make_reel(p, imgs, out, workdir):
         parts.append(f"[{last}][v{i}]xfade=transition=fade:duration=0.5:offset={offset:.2f}[x{i}]")
         last = f"x{i}"
     parts.append(f"[{last}][{n}:v]overlay=0:0,format=yuv420p[vout]")
-    cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", f"{n + 1}:a",
+    parts.append(f"[{n + 1}:a]atrim=0:{dur:.2f},asetpts=PTS-STARTPTS,volume=0.8,"
+                 f"afade=t=in:d=0.4,afade=t=out:st={dur - 1.5:.2f}:d=1.5[aout]")
+    cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-r", str(FPS),
-            "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", str(out)]
+            "-c:a", "aac", "-b:a", "128k", "-t", f"{dur:.2f}", "-movflags", "+faststart", str(out)]
+    subprocess.run(cmd, check=True)
+    return out
+
+def cover(src, W, H, focus_y=0.38):
+    """Fill the whole frame with the photo (crop, never letterbox). focus_y keeps faces/top of outfit in view."""
+    im = Image.open(src).convert("RGB")
+    s = max(W / im.width, H / im.height)
+    im = im.resize((int(im.width * s + 0.5), int(im.height * s + 0.5)), Image.LANCZOS)
+    x = (im.width - W) // 2
+    y = int(max(0, min(im.height - H, im.height * focus_y - H * focus_y)))
+    return im.crop((x, y, x + W, y + H))
+
+def outline_text(d, xy, text, fnt, fill="white", stroke=6, anchor="mm"):
+    d.text(xy, text, font=fnt, fill=fill, anchor=anchor, stroke_width=stroke, stroke_fill=(0, 0, 0, 230))
+
+def make_reel_full(p, imgs, out, workdir):
+    """StyleSakhi-style reel: full-screen photos, quick cuts with slow zoom/pan, one short price line, small comment sticker."""
+    W, H, FPS, SEC, XF = 1080, 1920, 30, 2.6, 0.3
+    imgs = imgs[:4]
+    while len(imgs) < 3:
+        imgs = imgs + imgs[:1]
+    slides = []
+    for i, src in enumerate(imgs):
+        sp = workdir / f"full_{i}.jpg"
+        cover(src, W, H).save(sp, quality=94)
+        slides.append(sp)
+    # text layer (drawn once)
+    price, mrp, off = price_line(p)
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    grad = Image.new("L", (1, 520))
+    for yy in range(520):
+        grad.putpixel((0, yy), int(150 * (1 - yy / 520) ** 1.6))
+    ov.paste(Image.new("RGBA", (W, 520), (0, 0, 0, 255)), (0, 0), grad.resize((W, 520)))
+    top = "MEESHO FIND"
+    f_top = font(46)
+    tw = d.textlength(top, font=f_top) + 64
+    d.rounded_rectangle(((W - tw) / 2, 120, (W + tw) / 2, 196), 38, fill=hex_rgb(BRAND_COLOR) + (255,))
+    d.text((W / 2, 158), top, font=f_top, fill="white", anchor="mm")
+    if price:
+        outline_text(d, (W / 2, 300), f"Only {price}", font(104))
+        if off >= 30:
+            badge = f"{off}% OFF"
+            f_b = font(44)
+            bw = d.textlength(badge, font=f_b) + 48
+            d.rounded_rectangle(((W - bw) / 2, 380, (W + bw) / 2, 446), 33, fill=(34, 170, 90, 255))
+            d.text((W / 2, 413), badge, font=f_b, fill="white", anchor="mm")
+    d.text((W - 40, 60), "#ad", font=font(30, False), fill=(255, 255, 255, 200), anchor="ra")
+    # comment sticker (fades in after a moment)
+    st = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(st)
+    msg = f'Comment "{DM_KEYWORD}" for link'
+    f_msg = font(50)
+    mw = sd.textlength(msg, font=f_msg) + 80
+    x0, y0 = (W - mw) / 2, 1330
+    sd.rounded_rectangle((x0 + 6, y0 + 8, x0 + mw + 6, y0 + 104), 52, fill=(0, 0, 0, 90))
+    sd.rounded_rectangle((x0, y0, x0 + mw, y0 + 96), 52, fill=(255, 255, 255, 245))
+    sd.text((W / 2, y0 + 48), msg, font=f_msg, fill=hex_rgb(BRAND_COLOR), anchor="mm")
+    ovp, stp = workdir / "full_overlay.png", workdir / "full_sticker.png"
+    ov.save(ovp); st.save(stp)
+
+    n = len(slides)
+    frames = int(SEC * FPS)
+    dur = SEC * n - (n - 1) * XF
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    for sp in slides:
+        cmd += ["-loop", "1", "-framerate", str(FPS), "-t", str(SEC), "-i", str(sp)]
+    cmd += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur:.2f}", "-i", str(ovp),
+            "-loop", "1", "-framerate", str(FPS), "-t", f"{dur:.2f}", "-i", str(stp)]
+    track = pick_local_music()
+    if track:
+        print(f"Music: {track.name}")
+        cmd += ["-stream_loop", "-1", "-ss", str(random.choice([0, 4, 8])), "-i", str(track)]
+    else:
+        cmd += ["-f", "lavfi", "-t", f"{dur + 0.1:.2f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+    moves = [  # zoom in, slow pan down, zoom out
+        ("1+0.10*on/{f}", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+        ("1.10", "iw/2-(iw/zoom/2)", "(ih-ih/zoom)*0.15+(ih-ih/zoom)*0.7*on/{f}"),
+        ("1.10-0.10*on/{f}", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    ]
+    parts = []
+    for i in range(n):
+        z, x, y = [m.format(f=frames) for m in moves[i % 3]]
+        parts.append(f"[{i}:v]scale={W*2}:{H*2},zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={W}x{H}:fps={FPS},"
+                     f"format=yuv420p[v{i}]")
+    last, offset = "v0", 0.0
+    for i in range(1, n):
+        offset += SEC - XF
+        parts.append(f"[{last}][v{i}]xfade=transition=fade:duration={XF}:offset={offset:.2f}[x{i}]")
+        last = f"x{i}"
+    parts.append(f"[{n + 1}:v]format=rgba,fade=t=in:st=0.8:d=0.4:alpha=1[stk]")
+    parts.append(f"[{last}][{n}:v]overlay=0:0[o1];[o1][stk]overlay=0:0,format=yuv420p[vout]")
+    parts.append(f"[{n + 2}:a]atrim=0:{dur:.2f},asetpts=PTS-STARTPTS,volume=0.8,"
+                 f"afade=t=in:d=0.3,afade=t=out:st={dur - 1.2:.2f}:d=1.2[aout]")
+    cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", str(FPS),
+            "-c:a", "aac", "-b:a", "128k", "-t", f"{dur:.2f}", "-movflags", "+faststart", str(out)]
     subprocess.run(cmd, check=True)
     return out
 
@@ -437,7 +551,10 @@ def main():
         wd = Path(td)
         imgs = get_images(p, wd)
         out = OUT_DIR / (f"reel-{stamp}.mp4" if is_reel else f"post-{stamp}.jpg")
-        (make_reel(p, imgs, out, wd) if is_reel else make_image_post(p, imgs, out))
+        if is_reel:
+            (make_reel_full if REEL_STYLE == "full" else make_reel)(p, imgs, out, wd)
+        else:
+            make_image_post(p, imgs, out)
     caption = make_caption(p)
     out.with_suffix(".txt").write_text(caption, encoding="utf-8")
     print(f"Made {out.name}")
@@ -446,7 +563,11 @@ def main():
         if is_reel:
             audio_id, label = find_music()
             print(f"Music check: {'would use ' + label if audio_id else label}")
-        print("DRY_RUN: not uploading or posting.\n--- caption ---\n" + caption)
+        if PREVIEW_UPLOAD and env("FTP_HOST"):
+            prev = out.with_name("preview-" + out.name)
+            out.rename(prev)
+            print(f"Preview (not posted): {upload(prev)}")
+        print("DRY_RUN: not posting.\n--- caption ---\n" + caption)
         return
     url = upload(out)
     media_id, link = publish(url, caption, is_reel)
