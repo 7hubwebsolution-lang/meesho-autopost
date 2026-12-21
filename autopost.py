@@ -493,12 +493,15 @@ def find_music():
         params = {"audio_type": "music", "user_id": ig}
         if MUSIC_QUERY:
             params["search_query"] = random.choice([q.strip() for q in MUSIC_QUERY.split(",") if q.strip()])
-        data = graph("GET", "ig_audio", token=MUSIC_TOKEN, **params).get("data", [])
+        resp = graph("GET", "ig_audio", token=MUSIC_TOKEN, **params)
+        data = resp.get("audio") or resp.get("data") or []
+        # skip very short clips (under 15s) so the reel never runs out of music
+        data = [t for t in data if (t.get("duration_in_ms") or 60000) >= 15000] or data
         if not data:
             return None, "no tracks returned"
         t = random.choice(data[:10])
-        label = f"{t.get('title', '?')} - {t.get('artist_name', t.get('display_artist', ''))}".strip(" -")
-        return t["id"], label
+        label = f"{t.get('title', '?')} - {t.get('display_artist', t.get('artist_name', ''))}".strip(" -")
+        return (t.get("audio_id") or t.get("id")), label
     except Exception as e:
         return None, f"music not available: {e}"
 
