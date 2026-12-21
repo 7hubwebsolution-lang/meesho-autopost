@@ -64,4 +64,4 @@ jobs:
           git config user.name "autopost-bot"
           git config user.email "autopost-bot@users.noreply.github.com"
           git add posted.json 2>/dev/null || true
-          git diff --cached --quiet || (git commit -m "Posted $(date -u +%F_%H%M)" && git push)
+          git diff --cached --quiet || (git commit -m "Posted $(date -u +%F_%H%M)" && git pull --rebase -q && git push)

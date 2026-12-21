@@ -2,14 +2,14 @@ name: Auto DM link
 
 on:
   schedule:
-    - cron: "*/30 * * * *"     # every 30 minutes (keeps inside GitHub's free minutes)
+    - cron: "*/5 * * * *"      # every 5 minutes (public repo = unlimited free minutes)
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: autopost            # never runs at the same time as a post
+  group: autodm
   cancel-in-progress: false
 
 jobs:
