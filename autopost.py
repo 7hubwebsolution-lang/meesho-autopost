@@ -1,0 +1,426 @@
+"""
+Meesho affiliate -> Instagram auto-poster (7Hub)
+
+Each run:
+  1. Reads your product list from a public Google Sheet (CSV link)
+  2. Picks the best product not posted yet (highest earning per sale = price x commission %)
+  3. Makes a Reel (9:16 video) or an image post (4:5), alternating
+  4. Writes the caption (description, price, DM keyword, hashtags, #ad disclosure)
+  5. Uploads the media to your Hostinger hosting by FTP (Instagram needs a public URL)
+  6. Publishes it through the official Instagram API
+  7. Saves what was posted in posted.json so nothing is posted twice
+
+Settings come from environment variables (GitHub Secrets). See SETUP_GUIDE.md.
+Run locally without posting:  DRY_RUN=1 python autopost.py
+"""
+
+import csv
+import io
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
+from ftplib import FTP, FTP_TLS
+from pathlib import Path
+
+import requests
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+ROOT = Path(__file__).resolve().parent
+STATE_FILE = ROOT / "posted.json"
+OUT_DIR = ROOT / "output"
+IST = timezone(timedelta(hours=5, minutes=30))
+
+# ---------- settings ----------
+def env(name, default=None, required=False):
+    v = os.environ.get(name, default)
+    if required and not v:
+        sys.exit(f"Missing setting: {name} (add it in GitHub > Settings > Secrets and variables > Actions)")
+    return v
+
+DRY_RUN = env("DRY_RUN", "0") == "1"
+SHEET_CSV_URL = env("SHEET_CSV_URL")
+LOCAL_CSV = env("LOCAL_CSV")                      # for testing with a local file
+DM_KEYWORD = env("DM_KEYWORD", "LINK").upper()
+FORMAT_MODE = env("FORMAT_MODE", "alternate")     # alternate | reel | image
+REPOST_AFTER_DAYS = int(env("REPOST_AFTER_DAYS", "45"))
+GRAPH_HOST = env("GRAPH_HOST", "https://graph.instagram.com")
+GRAPH_VERSION = env("GRAPH_VERSION", "v25.0")
+BRAND_COLOR = env("BRAND_COLOR", "#7B2CBF")
+
+FONT_DIRS = ["/usr/share/fonts/truetype/dejavu", str(ROOT / "assets")]
+def font(size, bold=True):
+    name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    for d in FONT_DIRS:
+        p = Path(d) / name
+        if p.exists():
+            return ImageFont.truetype(str(p), size)
+    return ImageFont.load_default(size)
+
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
+
+# ---------- 1. products ----------
+def load_products():
+    if LOCAL_CSV:
+        text = Path(LOCAL_CSV).read_text(encoding="utf-8")
+    else:
+        if not SHEET_CSV_URL:
+            sys.exit("Missing setting: SHEET_CSV_URL")
+        r = requests.get(SHEET_CSV_URL, timeout=30)
+        r.raise_for_status()
+        text = r.content.decode("utf-8-sig")
+    rows = []
+    for row in csv.DictReader(io.StringIO(text)):
+        row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+        if not row.get("product_name") or not row.get("affiliate_link"):
+            continue
+        if row.get("active", "yes").lower() in ("no", "n", "0", "false"):
+            continue
+        rows.append(row)
+    return rows
+
+def num(s, default=0.0):
+    m = re.search(r"[\d.]+", (s or "").replace(",", ""))
+    return float(m.group()) if m else default
+
+def load_state():
+    if STATE_FILE.exists():
+        return json.loads(STATE_FILE.read_text())
+    return {"posts": []}
+
+def pick_product(products, state):
+    now = datetime.now(IST)
+    recent = {}
+    for p in state["posts"]:
+        recent[p["key"]] = datetime.fromisoformat(p["time"])
+    def key(p):
+        return p.get("affiliate_link")
+    fresh = [p for p in products
+             if key(p) not in recent or now - recent[key(p)] > timedelta(days=REPOST_AFTER_DAYS)]
+    if not fresh:
+        return None
+    # earning per sale = price x commission%. Priority column (1-5) can boost a product.
+    def score(p):
+        return num(p.get("price")) * num(p.get("commission_percent")) / 100 * (1 + num(p.get("priority"), 0) / 5)
+    fresh.sort(key=score, reverse=True)
+    return fresh[0]
+
+# ---------- 2. images ----------
+def find_og_image(url):
+    try:
+        html = requests.get(url, headers=UA, timeout=20).text
+        m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', html)
+        return [m.group(1)] if m else []
+    except Exception:
+        return []
+
+def get_images(p, workdir):
+    urls = [p.get(f"image_url_{i}") for i in range(1, 6) if p.get(f"image_url_{i}")]
+    if not urls and p.get("meesho_url"):
+        urls = find_og_image(p["meesho_url"])
+    imgs = []
+    for i, u in enumerate(urls):
+        try:
+            if u.startswith("http"):
+                r = requests.get(u, headers=UA, timeout=30)
+                r.raise_for_status()
+                im = Image.open(io.BytesIO(r.content))
+            else:
+                im = Image.open(ROOT / u)
+            im = im.convert("RGB")
+            path = workdir / f"src_{i}.jpg"
+            im.save(path, quality=95)
+            imgs.append(path)
+        except Exception as e:
+            print(f"  could not load image {u}: {e}")
+    if not imgs:
+        raise RuntimeError("No product image found. Add image_url_1 in the sheet for this product.")
+    return imgs
+
+# ---------- 3. design ----------
+def hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+def wrap(draw, text, fnt, max_w, max_lines):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        t = (cur + " " + w).strip()
+        if draw.textlength(t, font=fnt) <= max_w:
+            cur = t
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        while draw.textlength(lines[-1] + "...", font=fnt) > max_w:
+            lines[-1] = lines[-1][:-1]
+        lines[-1] += "..."
+    return lines
+
+def background(src, W, H, box_h):
+    """Blurred, darkened copy of the photo as background, sharp product on top (never cropped)."""
+    im = Image.open(src)
+    bg = im.copy()
+    s = max(W / bg.width, H / bg.height)
+    bg = bg.resize((int(bg.width * s) + 1, int(bg.height * s) + 1))
+    bg = bg.crop(((bg.width - W) // 2, (bg.height - H) // 2, (bg.width - W) // 2 + W, (bg.height - H) // 2 + H))
+    bg = bg.filter(ImageFilter.GaussianBlur(40))
+    bg = Image.blend(bg, Image.new("RGB", (W, H), (15, 10, 25)), 0.45)
+    fg = im.copy()
+    fg.thumbnail((int(W * 0.88), box_h))
+    radius = 28
+    mask = Image.new("L", fg.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, fg.width, fg.height), radius, fill=255)
+    return bg, fg, mask
+
+def price_line(p):
+    price, mrp = num(p.get("price")), num(p.get("mrp"))
+    parts = [f"₹{int(price)}" if price else ""]
+    off = int(round((1 - price / mrp) * 100)) if price and mrp > price else 0
+    return parts[0], (f"₹{int(mrp)}" if off else ""), off
+
+def draw_info(draw, p, W, y_top, scale=1.0):
+    """Name, price, 'Available on Meesho', DM prompt. Returns bottom y."""
+    brand = hex_rgb(BRAND_COLOR)
+    pad = int(60 * scale)
+    f_name = font(int(54 * scale))
+    f_price = font(int(84 * scale))
+    f_mrp = font(int(46 * scale), bold=False)
+    f_tag = font(int(36 * scale))
+    y = y_top
+    for line in wrap(draw, p["product_name"], f_name, W - 2 * pad, 2):
+        draw.text((pad, y), line, font=f_name, fill="white")
+        y += int(66 * scale)
+    y += int(10 * scale)
+    price, mrp, off = price_line(p)
+    if price:
+        draw.text((pad, y), price, font=f_price, fill="white")
+        x = pad + draw.textlength(price, font=f_price) + int(24 * scale)
+        if mrp:
+            my = y + int(28 * scale)
+            draw.text((x, my), mrp, font=f_mrp, fill=(200, 200, 200))
+            mw = draw.textlength(mrp, font=f_mrp)
+            draw.line((x, my + int(28 * scale), x + mw, my + int(28 * scale)), fill=(200, 200, 200), width=3)
+            x += mw + int(20 * scale)
+            badge = f"{off}% OFF"
+            bw = draw.textlength(badge, font=f_tag) + int(36 * scale)
+            draw.rounded_rectangle((x, my - int(6 * scale), x + bw, my + int(52 * scale)), int(14 * scale), fill=(34, 170, 90))
+            draw.text((x + int(18 * scale), my + int(2 * scale)), badge, font=f_tag, fill="white")
+        y += int(108 * scale)
+    # "Available on Meesho" pill (text only - no Meesho logo, to respect their trademark)
+    tag = "Available on Meesho"
+    tw = draw.textlength(tag, font=f_tag) + int(48 * scale)
+    draw.rounded_rectangle((pad, y, pad + tw, y + int(64 * scale)), int(32 * scale), fill=brand)
+    draw.text((pad + int(24 * scale), y + int(12 * scale)), tag, font=f_tag, fill="white")
+    y += int(90 * scale)
+    cta = f'Comment "{DM_KEYWORD}" to get the link in DM'
+    draw.rounded_rectangle((pad, y, W - pad, y + int(86 * scale)), int(20 * scale), fill="white")
+    f_cta = font(int(38 * scale))
+    cw = draw.textlength(cta, font=f_cta)
+    draw.text(((W - cw) / 2, y + int(22 * scale)), cta, font=f_cta, fill=brand)
+    y += int(100 * scale)
+    draw.text((pad, y), "#ad  Affiliate link - I may earn a commission", font=font(int(26 * scale), False), fill=(210, 210, 210))
+    return y + int(40 * scale)
+
+def make_image_post(p, imgs, out):
+    W, H = 1080, 1350
+    bg, fg, mask = background(imgs[0], W, H, 760)
+    canvas = bg.copy()
+    canvas.paste(fg, ((W - fg.width) // 2, 50 + (760 - fg.height) // 2), mask)
+    shade = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(shade).rectangle((0, 830, W, H), fill=(10, 6, 20, 200))
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), shade).convert("RGB")
+    d = ImageDraw.Draw(canvas)
+    draw_info(d, p, W, 850, scale=0.82)
+    canvas.save(out, quality=92)
+    return out
+
+def make_reel(p, imgs, out, workdir):
+    """9:16 reel: each photo slowly zooms (4s), crossfades, info panel stays on screen."""
+    W, H, FPS, SEC = 1080, 1920, 30, 4
+    imgs = (imgs * 3)[:max(3, min(len(imgs), 5))] if len(imgs) < 3 else imgs[:5]
+    slides = []
+    for i, src in enumerate(imgs):
+        bg, fg, mask = background(src, W, H, 900)
+        bg.paste(fg, ((W - fg.width) // 2, 170 + (900 - fg.height) // 2), mask)
+        sp = workdir / f"slide_{i}.jpg"
+        bg.save(sp, quality=93)
+        slides.append(sp)
+    # transparent text layer drawn once
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    d.rectangle((0, 1100, W, H), fill=(10, 6, 20, 200))
+    hook = random.choice(["Steal deal alert", "Trending on Meesho", "Under budget find", "Worth every rupee"])
+    f_hook = font(56)
+    hw = d.textlength(hook.upper(), font=f_hook) + 60
+    d.rounded_rectangle(((W - hw) / 2, 50, (W + hw) / 2, 140), 45, fill=hex_rgb(BRAND_COLOR) + (255,))
+    d.text(((W - hw) / 2 + 30, 66), hook.upper(), font=f_hook, fill="white")
+    draw_info(d, p, W, 1130, scale=1.0)  # stays above Instagram's caption area
+    ovp = workdir / "overlay.png"
+    ov.save(ovp)
+
+    n = len(slides)
+    frames = SEC * FPS
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    for s in slides:
+        cmd += ["-loop", "1", "-framerate", str(FPS), "-t", str(SEC), "-i", str(s)]
+    cmd += ["-i", str(ovp), "-f", "lavfi", "-t", str(SEC * n - (n - 1) * 0.5 + 0.1),
+            "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+    parts = []
+    for i in range(n):
+        z_in = i % 2 == 0
+        zexpr = f"1+0.08*on/{frames}" if z_in else f"1.08-0.08*on/{frames}"
+        parts.append(f"[{i}:v]scale={W*2}:{H*2},zoompan=z='{zexpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                     f":d={frames}:s={W}x{H}:fps={FPS},format=yuv420p[v{i}]")
+    last, offset = "v0", 0.0
+    for i in range(1, n):
+        offset += SEC - 0.5
+        parts.append(f"[{last}][v{i}]xfade=transition=fade:duration=0.5:offset={offset:.2f}[x{i}]")
+        last = f"x{i}"
+    parts.append(f"[{last}][{n}:v]overlay=0:0,format=yuv420p[vout]")
+    cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", f"{n + 1}:a",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-r", str(FPS),
+            "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", str(out)]
+    subprocess.run(cmd, check=True)
+    return out
+
+# ---------- 4. caption ----------
+HASHTAGS = {
+    "fashion": "#meeshofinds #kurti #ethnicwear #fashionindia #outfitideas",
+    "saree": "#saree #sareelove #ethnicwear #meeshofinds #sareefashion",
+    "men": "#mensfashion #menswear #meeshofinds #mensstyle #indianfashion",
+    "home": "#homedecor #kitchenhacks #homeessentials #meeshofinds #budgethome",
+    "kitchen": "#kitchenhacks #kitchenessentials #homeessentials #meeshofinds",
+    "beauty": "#beauty #skincare #makeup #meeshofinds #beautyfinds",
+    "jewellery": "#jewellery #earrings #fashionjewellery #meeshofinds",
+    "kids": "#kidswear #kidsfashion #meeshofinds #momlife",
+}
+BASE_TAGS = "#meesho #meeshohaul #budgetshopping #onlineshopping #dealsoftheday"
+
+def make_caption(p):
+    price, mrp, off = price_line(p)
+    hooks = ["This one is a steal!", "Found this gem on Meesho", "Budget find of the day",
+             "You'll want this one", "Can't believe the price on this"]
+    lines = [random.choice(hooks), "", p["product_name"]]
+    if p.get("description"):
+        lines += ["", p["description"]]
+    if price:
+        lines += ["", f"Price: {price}" + (f" (MRP {mrp}, {off}% off)" if off else "")]
+    lines += ["", f'Comment "{DM_KEYWORD}" and I\'ll send you the link in DM',
+              "Link also in bio",
+              "", "Price can change on Meesho. Check before you buy.",
+              "#ad | Affiliate link: I may earn a commission if you buy, at no extra cost to you.", ""]
+    cat = (p.get("category") or "").lower()
+    tags = next((v for k, v in HASHTAGS.items() if k in cat), "")
+    lines.append((tags + " " + BASE_TAGS).strip())
+    return "\n".join(lines)[:2150]
+
+# ---------- 5. upload to Hostinger ----------
+def upload(local_path):
+    host = env("FTP_HOST", required=True)
+    user, pw = env("FTP_USER", required=True), env("FTP_PASS", required=True)
+    remote_dir = env("FTP_DIR", ".")
+    base = env("PUBLIC_BASE_URL", required=True).rstrip("/")
+    try:
+        ftp = FTP_TLS(host, timeout=60); ftp.login(user, pw); ftp.prot_p()
+    except Exception:
+        ftp = FTP(host, timeout=60); ftp.login(user, pw)
+    for part in [x for x in remote_dir.strip("/").split("/") if x not in ("", ".")]:
+        try:
+            ftp.cwd(part)
+        except Exception:
+            ftp.mkd(part); ftp.cwd(part)
+    name = Path(local_path).name
+    with open(local_path, "rb") as f:
+        ftp.storbinary(f"STOR {name}", f)
+    ftp.quit()
+    url = f"{base}/{name}"
+    # make sure Instagram will be able to fetch it
+    for _ in range(5):
+        if requests.head(url, timeout=20).status_code == 200:
+            return url
+        time.sleep(3)
+    raise RuntimeError(f"Uploaded but not reachable at {url}. Check PUBLIC_BASE_URL / FTP_DIR.")
+
+# ---------- 6. publish ----------
+def graph(method, path, **params):
+    token = env("IG_ACCESS_TOKEN", required=True)
+    params["access_token"] = token
+    url = f"{GRAPH_HOST}/{GRAPH_VERSION}/{path}"
+    r = requests.request(method, url, params=params, timeout=60)
+    data = r.json()
+    if "error" in data:
+        raise RuntimeError(f"Instagram API error: {data['error'].get('message')}")
+    return data
+
+def publish(media_url, caption, is_reel):
+    ig = env("IG_USER_ID", required=True)
+    if is_reel:
+        c = graph("POST", f"{ig}/media", media_type="REELS", video_url=media_url,
+                  caption=caption, share_to_feed="true")
+    else:
+        c = graph("POST", f"{ig}/media", image_url=media_url, caption=caption)
+    cid = c["id"]
+    for _ in range(60):  # wait up to ~10 min for Instagram to process
+        st = graph("GET", cid, fields="status_code,status").get("status_code")
+        if st == "FINISHED":
+            break
+        if st in ("ERROR", "EXPIRED"):
+            raise RuntimeError(f"Instagram could not process the media ({st}).")
+        time.sleep(10)
+    res = graph("POST", f"{ig}/media_publish", creation_id=cid)
+    link = graph("GET", res["id"], fields="permalink").get("permalink", "")
+    return res["id"], link
+
+# ---------- main ----------
+def main():
+    state = load_state()
+    products = load_products()
+    print(f"{len(products)} active products in sheet")
+    p = pick_product(products, state)
+    if not p:
+        print("Nothing new to post. Add more products to the sheet.")
+        return
+    if FORMAT_MODE == "reel":
+        is_reel = True
+    elif FORMAT_MODE == "image":
+        is_reel = False
+    else:
+        is_reel = len(state["posts"]) % 2 == 0
+    print(f"Picked: {p['product_name']} ({p.get('commission_percent')}% commission) as {'REEL' if is_reel else 'IMAGE'}")
+
+    OUT_DIR.mkdir(exist_ok=True)
+    stamp = datetime.now(IST).strftime("%Y%m%d-%H%M%S")
+    with tempfile.TemporaryDirectory() as td:
+        wd = Path(td)
+        imgs = get_images(p, wd)
+        out = OUT_DIR / (f"reel-{stamp}.mp4" if is_reel else f"post-{stamp}.jpg")
+        (make_reel(p, imgs, out, wd) if is_reel else make_image_post(p, imgs, out))
+    caption = make_caption(p)
+    out.with_suffix(".txt").write_text(caption, encoding="utf-8")
+    print(f"Made {out.name}")
+
+    if DRY_RUN:
+        print("DRY_RUN: not uploading or posting.\n--- caption ---\n" + caption)
+        return
+    url = upload(out)
+    media_id, link = publish(url, caption, is_reel)
+    print(f"Posted! {link}")
+    state["posts"].append({"key": p["affiliate_link"], "name": p["product_name"],
+                           "time": datetime.now(IST).isoformat(), "type": "reel" if is_reel else "image",
+                           "media_id": media_id, "permalink": link,
+                           "affiliate_link": p["affiliate_link"]})
+    STATE_FILE.write_text(json.dumps(state, indent=2, ensure_ascii=False))
+
+if __name__ == "__main__":
+    main()
