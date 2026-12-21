@@ -472,8 +472,8 @@ def upload(local_path):
     raise RuntimeError(f"Uploaded but not reachable at {url}. Check PUBLIC_BASE_URL / FTP_DIR.")
 
 # ---------- 6. publish ----------
-def graph(method, path, **params):
-    token = env("IG_ACCESS_TOKEN", required=True)
+def graph(method, path, token=None, **params):
+    token = token or env("IG_ACCESS_TOKEN", required=True)
     params["access_token"] = token
     url = f"{GRAPH_HOST}/{GRAPH_VERSION}/{path}"
     r = requests.request(method, url, params=params, timeout=60)
@@ -481,6 +481,8 @@ def graph(method, path, **params):
     if "error" in data:
         raise RuntimeError(f"Instagram API error: {data['error'].get('message')}")
     return data
+
+MUSIC_TOKEN = os.environ.get("IG_MUSIC_TOKEN") or None   # Facebook Login token, used only for trending music
 
 def find_music():
     """Pick a track from Instagram's licensed music (Instagram Audio API). Returns (id, label) or (None, reason)."""
@@ -491,7 +493,7 @@ def find_music():
         params = {"audio_type": "music", "user_id": ig}
         if MUSIC_QUERY:
             params["search_query"] = random.choice([q.strip() for q in MUSIC_QUERY.split(",") if q.strip()])
-        data = graph("GET", "ig_audio", **params).get("data", [])
+        data = graph("GET", "ig_audio", token=MUSIC_TOKEN, **params).get("data", [])
         if not data:
             return None, "no tracks returned"
         t = random.choice(data[:10])
@@ -505,30 +507,32 @@ def publish(media_url, caption, is_reel):
     if is_reel:
         base = dict(media_type="REELS", video_url=media_url, caption=caption, share_to_feed="true")
         audio_id, label = find_music()
-        c = None
         if audio_id:
             try:
-                c = graph("POST", f"{ig}/media", **base, audio_configuration=json.dumps(
+                c = graph("POST", f"{ig}/media", token=MUSIC_TOKEN, **base, audio_configuration=json.dumps(
                     {"audio_id": audio_id, "audio_volume": 100, "video_volume": 1}))
+                result = finish_publish(ig, c["id"], MUSIC_TOKEN)
                 print(f"Instagram music: {label}")
+                return result
             except Exception as e:
-                print(f"Could not attach music ({e}); posting without it.")
+                print(f"Could not post with Instagram music ({e}); posting with the track inside the video.")
         else:
             print(f"Instagram music: none ({label}); using the track inside the video")
-        if c is None:
-            c = graph("POST", f"{ig}/media", **base)
+        c = graph("POST", f"{ig}/media", **base)
     else:
         c = graph("POST", f"{ig}/media", image_url=media_url, caption=caption)
-    cid = c["id"]
+    return finish_publish(ig, c["id"], None)
+
+def finish_publish(ig, cid, token):
     for _ in range(60):  # wait up to ~10 min for Instagram to process
-        st = graph("GET", cid, fields="status_code,status").get("status_code")
+        st = graph("GET", cid, token=token, fields="status_code,status").get("status_code")
         if st == "FINISHED":
             break
         if st in ("ERROR", "EXPIRED"):
             raise RuntimeError(f"Instagram could not process the media ({st}).")
         time.sleep(10)
-    res = graph("POST", f"{ig}/media_publish", creation_id=cid)
-    link = graph("GET", res["id"], fields="permalink").get("permalink", "")
+    res = graph("POST", f"{ig}/media_publish", token=token, creation_id=cid)
+    link = graph("GET", res["id"], token=token, fields="permalink").get("permalink", "")
     return res["id"], link
 
 # ---------- main ----------
