@@ -37,7 +37,8 @@ jobs:
         env:
           DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
           SHEET_CSV_URL: ${{ secrets.SHEET_CSV_URL || 'https://docs.google.com/spreadsheets/d/1r_jlvv5E9kZjAN40OK_GbvY1q99dIdmK9NYOPaLXdQY/export?format=csv&gid=0' }}
-          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID || '17841412828626617' }}
+          GRAPH_HOST: https://graph.facebook.com
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}
