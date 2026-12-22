@@ -600,7 +600,12 @@ def main():
     products = load_products()
     print(f"{len(products)} active products in sheet")
     skipped = set(state.get("skipped_people", []))
-    ranked = [x for x in (pick_product(products, state) or []) if x.get("affiliate_link") not in skipped]
+    force = (env("FORCE_PRODUCT", "") or "").strip()
+    if force:   # re-post one chosen product (name or link), even if posted before
+        ranked = [x for x in products if force.lower() in (x.get("affiliate_link", "") + " " + x.get("meesho_url", "") + " " + x.get("product_name", "")).lower()]
+        print(f"Re-posting chosen product: {force} ({len(ranked)} match)")
+    else:
+        ranked = [x for x in (pick_product(products, state) or []) if x.get("affiliate_link") not in skipped]
     if not ranked:
         print("Nothing new to post. Add more products to the sheet (products whose photos show no person).")
         return
