@@ -595,8 +595,17 @@ def finish_publish(ig, cid, token):
     return res["id"], link
 
 # ---------- main ----------
+MIN_GAP_HOURS = float(env("MIN_GAP_HOURS", "4"))
+
 def main():
     state = load_state()
+    # A late scheduled run must not post right after another post (e.g. a manual one).
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and state["posts"] and not DRY_RUN:
+        last = max(datetime.fromisoformat(x["time"]) for x in state["posts"])
+        gap = (datetime.now(IST) - last).total_seconds() / 3600
+        if gap < MIN_GAP_HOURS:
+            print(f"Last post was {gap:.1f} h ago (less than {MIN_GAP_HOURS:g} h). Skipping this scheduled post.")
+            return
     products = load_products()
     print(f"{len(products)} active products in sheet")
     skipped = set(state.get("skipped_people", []))
