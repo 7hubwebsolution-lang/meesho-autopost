@@ -11,6 +11,10 @@ on:
         description: "Test only (make the post, don't publish)"
         type: boolean
         default: false
+      product:
+        description: "Re-post this product (name or Meesho link). Leave empty for the next product."
+        type: string
+        default: ""
 
 permissions:
   contents: write           # needed to save posted.json back to the repo
@@ -48,6 +52,7 @@ jobs:
           DM_KEYWORD: ${{ vars.DM_KEYWORD || 'LINK' }}
           FORMAT_MODE: ${{ vars.FORMAT_MODE || 'reel' }}
           MUSIC: ${{ vars.MUSIC || 'auto' }}
+          FORCE_PRODUCT: ${{ github.event.inputs.product || '' }}
           MUSIC_QUERY: ${{ vars.MUSIC_QUERY || '' }}
         run: python autopost.py
       - name: Keep a copy of the post (Actions > run > Artifacts)
