@@ -117,7 +117,7 @@ def pick_product(products, state):
     def score(p):
         return num(p.get("price")) * num(p.get("commission_percent")) / 100 * (1 + num(p.get("priority"), 0) / 5)
     fresh.sort(key=score, reverse=True)
-    return fresh[0]
+    return fresh
 
 # ---------- 2. images ----------
 def find_og_image(url):
@@ -127,6 +127,49 @@ def find_og_image(url):
         return [m.group(1)] if m else []
     except Exception:
         return []
+
+# ---------- people filter: only photos WITHOUT a person/model ----------
+NO_PEOPLE = env("NO_PEOPLE", "1") == "1"
+MODEL_DIR = ROOT / "assets" / "models"
+MODEL_URLS = {
+    "deploy.prototxt": "https://raw.githubusercontent.com/chuanqi305/MobileNet-SSD/master/deploy.prototxt",
+    "mobilenet.caffemodel": "https://raw.githubusercontent.com/chuanqi305/MobileNet-SSD/master/mobilenet_iter_73000.caffemodel",
+}
+_detector = None
+
+def person_detector():
+    global _detector
+    if _detector is None:
+        import cv2
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        for name, url in MODEL_URLS.items():
+            f = MODEL_DIR / name
+            if not f.exists() or f.stat().st_size < 1000:
+                f.write_bytes(requests.get(url, timeout=120).content)
+        net = cv2.dnn.readNetFromCaffe(str(MODEL_DIR / "deploy.prototxt"), str(MODEL_DIR / "mobilenet.caffemodel"))
+        face = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        _detector = (cv2, net, face)
+    return _detector
+
+def has_person(path):
+    """True if the photo shows a person (model, face, body). Errs on the safe side."""
+    cv2, net, face = person_detector()
+    img = cv2.imread(str(path))
+    if img is None:
+        return True
+    h, w = img.shape[:2]
+    best = 0.0
+    # whole photo + top/bottom halves (catches cropped models)
+    for crop in (img, img[: h // 2 + h // 6], img[h // 2 - h // 6:]):
+        blob = cv2.dnn.blobFromImage(cv2.resize(crop, (300, 300)), 0.007843, (300, 300), 127.5)
+        net.setInput(blob)
+        det = net.forward()
+        for i in range(det.shape[2]):
+            if int(det[0, 0, i, 1]) == 15:  # class 15 = person
+                best = max(best, float(det[0, 0, i, 2]))
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    faces = face.detectMultiScale(gray, 1.1, 6, minSize=(max(24, w // 20), max(24, w // 20)))
+    return best >= 0.30 or len(faces) > 0, best, len(faces)
 
 def get_images(p, workdir):
     urls = [p.get(f"image_url_{i}") for i in range(1, 6) if p.get(f"image_url_{i}")]
@@ -147,9 +190,22 @@ def get_images(p, workdir):
             imgs.append(path)
         except Exception as e:
             print(f"  could not load image {u}: {e}")
+    if NO_PEOPLE and imgs:
+        clean = []
+        for path in imgs:
+            person, score, faces = has_person(path)
+            print(f"  photo {path.name}: {'PERSON - skipped' if person else 'ok, no person'} (person {score:.2f}, faces {faces})")
+            if not person:
+                clean.append(path)
+        imgs = clean
+        if not imgs:
+            raise NoCleanImages("every photo shows a person")
     if not imgs:
         raise RuntimeError("No product image found. Add image_url_1 in the sheet for this product.")
     return imgs
+
+class NoCleanImages(Exception):
+    pass
 
 # ---------- 3. design ----------
 def hex_rgb(h):
@@ -543,9 +599,10 @@ def main():
     state = load_state()
     products = load_products()
     print(f"{len(products)} active products in sheet")
-    p = pick_product(products, state)
-    if not p:
-        print("Nothing new to post. Add more products to the sheet.")
+    skipped = set(state.get("skipped_people", []))
+    ranked = [x for x in (pick_product(products, state) or []) if x.get("affiliate_link") not in skipped]
+    if not ranked:
+        print("Nothing new to post. Add more products to the sheet (products whose photos show no person).")
         return
     if FORMAT_MODE == "reel":
         is_reel = True
@@ -553,13 +610,29 @@ def main():
         is_reel = False
     else:
         is_reel = len(state["posts"]) % 2 == 0
-    print(f"Picked: {p['product_name']} ({p.get('commission_percent')}% commission) as {'REEL' if is_reel else 'IMAGE'}")
 
     OUT_DIR.mkdir(exist_ok=True)
     stamp = datetime.now(IST).strftime("%Y%m%d-%H%M%S")
     with tempfile.TemporaryDirectory() as td:
         wd = Path(td)
-        imgs = get_images(p, wd)
+        p = imgs = None
+        for cand in ranked:
+            print(f"Checking photos: {cand['product_name']}")
+            try:
+                imgs = get_images(cand, wd)
+                p = cand
+                break
+            except NoCleanImages as e:
+                print(f"  -> skipping {cand['product_name']}: {e}")
+                if not DRY_RUN:
+                    state.setdefault("skipped_people", []).append(cand.get("affiliate_link"))
+        if not p:
+            print("No product with person-free photos. Add products like kitchen, home, bags or jewellery photographed without models.")
+            if not DRY_RUN:
+                STATE_FILE.write_text(json.dumps(state, indent=2, ensure_ascii=False))
+            return
+        print(f"Picked: {p['product_name']} ({p.get('commission_percent')}% commission) as {'REEL' if is_reel else 'IMAGE'}")
+
         out = OUT_DIR / (f"reel-{stamp}.mp4" if is_reel else f"post-{stamp}.jpg")
         if is_reel:
             (make_reel_full if REEL_STYLE == "full" else make_reel)(p, imgs, out, wd)
