@@ -190,7 +190,9 @@ def get_images(p, workdir):
             imgs.append(path)
         except Exception as e:
             print(f"  could not load image {u}: {e}")
-    if NO_PEOPLE and imgs:
+    if NO_PEOPLE and imgs and (p.get("photos_checked") or "").strip().lower() in ("yes", "y", "ok"):
+        print("  photos_checked = yes in the sheet: a person already checked these photos, using them.")
+    elif NO_PEOPLE and imgs:
         clean = []
         for path in imgs:
             person, score, faces = has_person(path)
