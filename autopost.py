@@ -584,6 +584,11 @@ def make_reel_warm(p, imgs, out, workdir):
             d.rounded_rectangle(((W - bw) / 2, 300, (W + bw) / 2, 366), 33, fill=(34, 170, 90, 255))
             d.text((W / 2, 333), badge, font=f_b, fill="white", anchor="mm")
     d.text((W - 40, 60), "#ad", font=font(30, False), fill=(255, 255, 255, 200), anchor="ra")
+    # store name (plain text, no logo)
+    store = env("STORE_LABEL", "Available on Meesho"); f_s = font(40)
+    sw = d.textlength(store, font=f_s) + 56
+    d.rounded_rectangle(((W - sw) / 2, 1470, (W + sw) / 2, 1534), 32, fill=(84, 0, 92, 225))
+    d.text((W / 2, 1502), store, font=f_s, fill="white", anchor="mm")
     msg = f'Comment "{DM_KEYWORD}" for link'; f_msg = font(50)
     mw = d.textlength(msg, font=f_msg) + 80; x0, y0 = (W - mw) / 2, 1560
     st = Image.new("RGBA", (W, H), (0, 0, 0, 0)); sd = ImageDraw.Draw(st)
@@ -661,7 +666,7 @@ def make_caption(p):
     price, mrp, off = price_line(p)
     hooks = ["This one is a steal!", "Found this gem on Meesho", "Budget find of the day",
              "You'll want this one", "Can't believe the price on this"]
-    lines = [random.choice(hooks), "", p["product_name"]]
+    lines = [random.choice(hooks), "", p["product_name"] + " - available on Meesho"]
     if p.get("description"):
         lines += ["", p["description"]]
     if price:
