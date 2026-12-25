@@ -33,7 +33,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install ffmpeg
+        id: ffmpeg
+        continue-on-error: true
         uses: FedericoCarboni/setup-ffmpeg@v3
+      - name: Install ffmpeg (backup, if the download above failed)
+        if: steps.ffmpeg.outcome == 'failure'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - name: Install Python packages
         run: pip install -q -r requirements.txt
       - name: Make and publish post
