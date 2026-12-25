@@ -65,7 +65,7 @@ jobs:
           PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL || 'https://7hubwebsolution.com/ig-media' }}
           DM_KEYWORD: ${{ vars.DM_KEYWORD || 'LINK' }}
           FORMAT_MODE: ${{ vars.FORMAT_MODE || 'reel' }}
-          MUSIC: ${{ vars.MUSIC || 'auto' }}
+          MUSIC: ${{ vars.MUSIC || 'local' }}
           FORCE_PRODUCT: ${{ github.event.inputs.product || '' }}
           MUSIC_QUERY: ${{ vars.MUSIC_QUERY || 'Dilruba Dilnasheen' }}
         run: python autopost.py
