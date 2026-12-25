@@ -67,7 +67,7 @@ jobs:
           FORMAT_MODE: ${{ vars.FORMAT_MODE || 'reel' }}
           MUSIC: ${{ vars.MUSIC || 'auto' }}
           FORCE_PRODUCT: ${{ github.event.inputs.product || '' }}
-          MUSIC_QUERY: ${{ vars.MUSIC_QUERY || '' }}
+          MUSIC_QUERY: ${{ vars.MUSIC_QUERY || 'Dilruba Dilnasheen' }}
         run: python autopost.py
       - name: Keep a copy of the post (Actions > run > Artifacts)
         if: always()
