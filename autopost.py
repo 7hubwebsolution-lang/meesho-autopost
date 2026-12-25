@@ -17,6 +17,7 @@ Run locally without posting:  DRY_RUN=1 python autopost.py
 import csv
 import io
 import json
+import math
 import os
 import random
 import re
@@ -54,7 +55,7 @@ GRAPH_VERSION = env("GRAPH_VERSION", "v25.0")
 BRAND_COLOR = env("BRAND_COLOR", "#7B2CBF")
 MUSIC = env("MUSIC", "auto").lower()               # auto (Instagram trending, else own tracks) | local | instagram | none
 MUSIC_DIR = ROOT / "assets" / "music"
-REEL_STYLE = env("REEL_STYLE", "full")            # full (StyleSakhi-like) | card (old design)
+REEL_STYLE = env("REEL_STYLE", "warm")            # warm (wooden wall, cut-out) | full (StyleSakhi-like) | card (old)
 PREVIEW_UPLOAD = env("PREVIEW_UPLOAD", "1") == "1"  # in test runs, upload a preview copy to Hostinger
 MUSIC_QUERY = env("MUSIC_QUERY", "")               # empty = Instagram's trending music
 
@@ -471,6 +472,178 @@ def make_reel_full(p, imgs, out, workdir):
     subprocess.run(cmd, check=True)
     return out
 
+# ---------- warm style: product cut-out on a sunlit wooden wall ----------
+SEG_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx"
+_seg = None
+
+def cutout(path):
+    """Return RGBA product cut-out, or None if the background could not be removed cleanly."""
+    global _seg
+    import numpy as np
+    try:
+        import onnxruntime as ort
+    except Exception:
+        return None
+    f = MODEL_DIR / "u2net.onnx"
+    if not f.exists() or f.stat().st_size < 1_000_000:
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(requests.get(SEG_URL, timeout=300).content)
+    if _seg is None:
+        _seg = ort.InferenceSession(str(f), providers=["CPUExecutionProvider"])
+    im = Image.open(path).convert("RGB")
+    x = np.asarray(im.resize((320, 320), Image.LANCZOS)).astype(np.float32) / 255.0
+    x = (x - np.array([0.485, 0.456, 0.406])) / np.array([0.229, 0.224, 0.225])
+    x = x.transpose(2, 0, 1)[None].astype(np.float32)
+    pred = _seg.run(None, {_seg.get_inputs()[0].name: x})[0][0, 0]
+    pred = (pred - pred.min()) / max(1e-6, pred.max() - pred.min())
+    mask = Image.fromarray((pred * 255).astype("uint8")).resize(im.size, Image.LANCZOS)
+    m = np.asarray(mask)
+    frac = (m > 128).mean()
+    if frac < 0.06 or frac > 0.93:
+        return None
+    rgba = im.copy(); rgba.putalpha(mask)
+    bbox = mask.point(lambda v: 255 if v > 40 else 0).getbbox()
+    return rgba.crop(bbox) if bbox else None
+
+def wood_wall(W, H, seed=0):
+    import numpy as np, cv2
+    rng = np.random.default_rng(seed)
+    base = np.zeros((H, W, 3), np.float32)
+    plank_w = W // 4
+    for i in range(5):
+        tone = rng.uniform(0.85, 1.08)
+        c = np.array([214, 120, 44], np.float32) * tone   # warm amber (RGB)
+        x0, x1 = i * plank_w, min(W, (i + 1) * plank_w)
+        base[:, x0:x1] = c
+    grain = rng.normal(0, 1, (H // 8, W // 2)).astype(np.float32)
+    grain = cv2.resize(cv2.GaussianBlur(grain, (0, 0), sigmaX=1, sigmaY=12), (W, H))
+    base *= (1 + 0.06 * grain[..., None])
+    for i in range(1, 5):                                  # dark seams between planks
+        x = i * plank_w
+        base[:, max(0, x - 3):x + 3] *= 0.45
+    yy = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+    base *= (1.05 - 0.35 * yy)                             # darker toward the bottom
+    xx = np.linspace(-1, 1, W, dtype=np.float32)[None, :, None]
+    base *= (1 - 0.25 * xx ** 2)                           # side vignette
+    return np.clip(base, 0, 255).astype(np.uint8)
+
+def light_shafts(W, H):
+    """Diagonal sunlight stripes (float 0..1), drawn at quarter size, a bit larger than the frame so it can drift."""
+    import numpy as np, cv2
+    w, h = (W + 400) // 4, (H + 400) // 4
+    m = np.zeros((h, w), np.float32)
+    for k, (cx, wd, a) in enumerate([(0.62, 26, 1.0), (0.74, 14, 0.7), (0.84, 34, 0.9), (0.95, 12, 0.6)]):
+        pts = np.array([[cx * w - h * 0.55, h], [cx * w - h * 0.55 + wd, h], [cx * w + wd, 0], [cx * w, 0]], np.int32)
+        cv2.fillPoly(m, [pts], a)
+    m = cv2.GaussianBlur(m, (0, 0), 6)
+    return cv2.resize(m, (W + 400, H + 400))
+
+def make_reel_warm(p, imgs, out, workdir):
+    """Product on a warm wooden wall with sunlight: slow zoom + gentle sway, crossfades, price/offer/LINK on top."""
+    import numpy as np, cv2
+    W, H, FPS, SEC, XF = 1080, 1920, 30, 2.8, 0.35
+    pieces = []
+    for src in imgs[:4]:
+        c = cutout(src)
+        pieces.append(("cut", c) if c is not None else ("card", Image.open(src).convert("RGB")))
+    if not any(k == "cut" for k, _ in pieces):
+        print("  (background could not be removed; using photo cards on the wooden wall)")
+    while len(pieces) < 3:
+        pieces = pieces + pieces[:1]
+    wall = wood_wall(W, H, seed=random.randint(0, 999))
+    shafts = light_shafts(W, H)
+    # pre-build each slide's product layer (RGBA, frame size) + its shadow
+    layers = []
+    for kind, im in pieces:
+        bw, bh = (int(W * 0.82), int(H * 0.56)) if kind == "card" else (int(W * 0.86), int(H * 0.60))
+        r = min(bw / im.width, bh / im.height)
+        im = im.resize((max(1, int(im.width * r)), max(1, int(im.height * r))), Image.LANCZOS)
+        if kind == "card":
+            m = Image.new("L", im.size, 0); ImageDraw.Draw(m).rounded_rectangle([0, 0, im.width - 1, im.height - 1], 28, fill=255)
+            im.putalpha(m)
+        lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        x0, y0 = (W - im.width) // 2, int(H * 0.53 - im.height / 2)
+        sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        sh.paste(Image.new("RGBA", im.size, (40, 15, 0, 150)), (x0 + 28, y0 + 36), im.getchannel("A"))
+        sh = sh.filter(ImageFilter.GaussianBlur(22))
+        lay = Image.alpha_composite(sh, lay)
+        lay.paste(im, (x0, y0), im)
+        layers.append(np.asarray(lay))
+    # text overlay (drawn once)
+    price, mrp, off = price_line(p)
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(ov)
+    grad = Image.new("L", (1, 480))
+    for yy in range(480):
+        grad.putpixel((0, yy), int(130 * (1 - yy / 480) ** 1.6))
+    ov.paste(Image.new("RGBA", (W, 480), (20, 8, 0, 255)), (0, 0), grad.resize((W, 480)))
+    if price:
+        outline_text(d, (W / 2, 220), f"Only {price}", font(104))
+        if off >= 30:
+            badge = f"{off}% OFF"; f_b = font(44)
+            bw = d.textlength(badge, font=f_b) + 48
+            d.rounded_rectangle(((W - bw) / 2, 300, (W + bw) / 2, 366), 33, fill=(34, 170, 90, 255))
+            d.text((W / 2, 333), badge, font=f_b, fill="white", anchor="mm")
+    d.text((W - 40, 60), "#ad", font=font(30, False), fill=(255, 255, 255, 200), anchor="ra")
+    msg = f'Comment "{DM_KEYWORD}" for link'; f_msg = font(50)
+    mw = d.textlength(msg, font=f_msg) + 80; x0, y0 = (W - mw) / 2, 1560
+    st = Image.new("RGBA", (W, H), (0, 0, 0, 0)); sd = ImageDraw.Draw(st)
+    sd.rounded_rectangle((x0 + 6, y0 + 8, x0 + mw + 6, y0 + 104), 52, fill=(0, 0, 0, 90))
+    sd.rounded_rectangle((x0, y0, x0 + mw, y0 + 96), 52, fill=(255, 255, 255, 245))
+    sd.text((W / 2, y0 + 48), msg, font=f_msg, fill=hex_rgb(BRAND_COLOR), anchor="mm")
+    ov_a = np.asarray(ov); st_a = np.asarray(st)
+
+    def blend(dst, rgba, k=1.0):
+        a = rgba[..., 3:4].astype(np.float32) * (k / 255.0)
+        return (dst * (1 - a) + rgba[..., :3] * a)
+
+    n = len(layers); dur = SEC * n - (n - 1) * XF; total = int(dur * FPS)
+    raw = workdir / "warm_video.mp4"
+    proc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+                             "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                             "-pix_fmt", "yuv420p", str(raw)], stdin=subprocess.PIPE)
+    step = SEC - XF
+    for fi in range(total):
+        t = fi / FPS
+        # sunlight drifts slowly and breathes a little
+        ox = int(200 + 120 * math.sin(t / 3.0)); oy = int(200 - 80 * t / max(dur, 1))
+        sl = shafts[oy:oy + H, ox:ox + W] * (0.32 + 0.05 * math.sin(t * 1.7))
+        frame = wall.astype(np.float32) * (1 + sl[..., None] * 0.9) + sl[..., None] * 60
+        for i in range(n):
+            t0 = i * step; lt = t - t0
+            if lt < 0 or lt > SEC:
+                continue
+            k = 1.0
+            if i > 0 and lt < XF: k = lt / XF
+            if i < n - 1 and lt > SEC - XF: k = min(k, (SEC - lt) / XF)
+            u = lt / SEC
+            sc = 1.0 + 0.07 * u if i % 2 == 0 else 1.07 - 0.07 * u
+            ang = 1.3 * math.sin(lt * 1.6 + i)
+            M = cv2.getRotationMatrix2D((W / 2, H * 0.4), ang, sc)
+            M[1, 2] += 10 * math.sin(lt * 2.1 + i)
+            lay = cv2.warpAffine(layers[i], M, (W, H), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
+            frame = blend(frame, lay, k)
+        frame = blend(frame, ov_a)
+        if t > 0.8:
+            frame = blend(frame, st_a, min(1.0, (t - 0.8) / 0.4))
+        proc.stdin.write(np.clip(frame, 0, 255).astype(np.uint8).tobytes())
+    proc.stdin.close(); proc.wait()
+    if proc.returncode:
+        raise RuntimeError("ffmpeg failed while making the warm reel")
+    # add music
+    track = pick_local_music()
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw)]
+    if track:
+        print(f"Music: {track.name}")
+        cmd += ["-stream_loop", "-1", "-ss", str(random.choice([0, 4, 8])), "-i", str(track),
+                "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+                "-af", f"volume=0.8,afade=t=in:d=0.3,afade=t=out:st={dur - 1.2:.2f}:d=1.2", "-c:a", "aac", "-b:a", "128k"]
+    else:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100", "-map", "0:v", "-map", "1:a",
+                "-c:v", "copy", "-c:a", "aac"]
+    cmd += ["-t", f"{dur:.2f}", "-movflags", "+faststart", str(out)]
+    subprocess.run(cmd, check=True)
+    return out
+
 # ---------- 4. caption ----------
 HASHTAGS = {
     "fashion": "#meeshofinds #kurti #ethnicwear #fashionindia #outfitideas",
@@ -597,7 +770,7 @@ def finish_publish(ig, cid, token):
     return res["id"], link
 
 # ---------- main ----------
-MIN_GAP_HOURS = float(env("MIN_GAP_HOURS", "4"))
+MIN_GAP_HOURS = float(env("MIN_GAP_HOURS", "1.5"))
 
 def main():
     state = load_state()
@@ -651,7 +824,7 @@ def main():
 
         out = OUT_DIR / (f"reel-{stamp}.mp4" if is_reel else f"post-{stamp}.jpg")
         if is_reel:
-            (make_reel_full if REEL_STYLE == "full" else make_reel)(p, imgs, out, wd)
+            {"warm": make_reel_warm, "full": make_reel_full}.get(REEL_STYLE, make_reel)(p, imgs, out, wd)
         else:
             make_image_post(p, imgs, out)
     caption = make_caption(p)
