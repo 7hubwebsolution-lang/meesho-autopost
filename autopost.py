@@ -730,7 +730,22 @@ def find_music():
         data = [t for t in data if (t.get("duration_in_ms") or 60000) >= 15000] or data
         if not data:
             return None, "no tracks returned"
-        t = random.choice(data[:10])
+        t = None
+        if MUSIC_QUERY:
+            # use the exact song asked for: its title must contain the words searched for
+            words = [w for w in params["search_query"].lower().split() if len(w) > 2]
+            hits = [x for x in data if all(w in (x.get("title", "") + " " + x.get("display_artist", "")).lower() for w in words)]
+            if hits:
+                t = hits[0]
+            else:
+                print(f"Song '{params['search_query']}' not found in Instagram music; using trending instead")
+                params.pop("search_query")
+                resp = graph("GET", "ig_audio", token=MUSIC_TOKEN, **params)
+                data = [x for x in (resp.get("audio") or resp.get("data") or []) if (x.get("duration_in_ms") or 60000) >= 15000]
+                if not data:
+                    return None, "no tracks returned"
+        if t is None:
+            t = random.choice(data[:10])
         label = f"{t.get('title', '?')} - {t.get('display_artist', t.get('artist_name', ''))}".strip(" -")
         return (t.get("audio_id") or t.get("id")), label
     except Exception as e:
