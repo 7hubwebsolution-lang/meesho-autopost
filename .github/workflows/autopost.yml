@@ -9,7 +9,7 @@ on:
     - cron: "31 10 * * *"
     - cron: "31 13 * * *"
     - cron: "1 16 * * *"
-  workflow_dispatch:        # lets you press "Run workflow" to post right now
+  workflow_dispatch: # lets you press "Run workflow" to post right now
     inputs:
       dry_run:
         description: "Test only (make the post, don't publish)"
@@ -21,7 +21,7 @@ on:
         default: ""
 
 permissions:
-  contents: write           # needed to save posted.json back to the repo
+  contents: write # needed to save posted.json back to the repo
 
 concurrency:
   group: autopost
@@ -68,7 +68,7 @@ jobs:
           MUSIC: ${{ vars.MUSIC || 'local' }}
           FORCE_PRODUCT: ${{ github.event.inputs.product || '' }}
           MUSIC_QUERY: ${{ vars.MUSIC_QUERY || 'Dilruba Dilnasheen' }}
-        run: python autopost.py
+        run: python run_hands.py
       - name: Keep a copy of the post (Actions > run > Artifacts)
         if: always()
         uses: actions/upload-artifact@v4
