@@ -2,9 +2,13 @@ name: Meesho Instagram Autopost
 
 on:
   schedule:
-    # times are UTC: 06:31 UTC = 12:01 pm IST, 13:31 UTC = 7:01 pm IST
-    - cron: "31 6 * * *"
+    # times are UTC (IST = UTC + 5:30)
+    # 5 reels a day (IST): 10:01 am, 1:01 pm, 4:01 pm, 7:01 pm, 9:31 pm
+    - cron: "31 4 * * *"
+    - cron: "31 7 * * *"
+    - cron: "31 10 * * *"
     - cron: "31 13 * * *"
+    - cron: "1 16 * * *"
   workflow_dispatch:        # lets you press "Run workflow" to post right now
     inputs:
       dry_run:
@@ -39,6 +43,11 @@ jobs:
       - name: Install ffmpeg (backup, if the download above failed)
         if: steps.ffmpeg.outcome == 'failure'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Cache AI models (cut-out + person check)
+        uses: actions/cache@v4
+        with:
+          path: assets/models
+          key: models-v1
       - name: Install Python packages
         run: pip install -q -r requirements.txt
       - name: Make and publish post
