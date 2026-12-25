@@ -67,7 +67,7 @@ def _hold(photo, cut):
         plate = _place(plate, _bgra(im), x, int(540 * K))
     else:  # the photo itself, as a print held by the hands
         b = 16
-        s = min(820 * K / photo.width, 1500 * K / photo.height)
+        s = min(960 * K / photo.width, 1480 * K / photo.height)
         ph = photo.resize((int(photo.width * s), int(photo.height * s)), Image.LANCZOS)
         im = Image.new("RGB", (ph.width + 2 * b, ph.height + 2 * b), (252, 249, 243))
         im.paste(ph, (b, b))
@@ -81,7 +81,7 @@ def _packet(photo, cut):
     plate = _im("pack.jpg")
     front = plate.copy()
     x, y, w, h = [int(v * K) for v in (338, 826, 776, 990)]
-    if cut is not None:
+    if cut is not None and cut.height > 1.1 * cut.width:
         base = Image.new("RGB", cut.size, tuple(int(v) for v in np.median(np.asarray(cut)[np.asarray(cut)[..., 3] > 200][:, :3], 0)))
         base.paste(cut, (0, 0), cut)
         # "folded" look: only the body of the garment, without sleeves or empty background
@@ -91,10 +91,10 @@ def _packet(photo, cut):
             bw = cols[-1] - cols[0]; top = int(cut.height * .015)
             base = base.crop((int(cols[0]), top, int(cols[-1]), min(cut.height, top + int(bw * h / w))))
     else:
-        base = photo
+        base = photo  # folded or wide product: show the whole photo, so nothing important is cut away
     s = max(w / base.width, h / base.height)
     im = base.resize((max(w, round(base.width * s)), max(h, round(base.height * s))), Image.LANCZOS)
-    x0 = (im.width - w) // 2; im = im.crop((x0, 0, x0 + w, h))
+    x0, y0 = (im.width - w) // 2, (im.height - h) // 5; im = im.crop((x0, y0, x0 + w, y0 + h))
     m = Image.new("L", (w, h), 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, w - 1, h - 1), 22, fill=255); im.putalpha(m)
     plate = _place(plate, _bgra(im), x, y, shadow=False)
     g = _im("gloss.jpg", 0)
@@ -158,7 +158,9 @@ def make(p, imgs, out, workdir, cutout, price, keyword, track, fetch):
         except Exception as e:
             print(f"  cut-out not available ({e}); using the photo"); cuts.append(None)
     n = len(photos)
-    scenes = [("pack", _packet(photos[0], cuts[0]), 3.1)]
+    # packet: the photo that shows the garment upright (embroidery / neckline visible), else the first one
+    k = next((i for i in range(n) if cuts[i] is not None and cuts[i].height > 1.1 * cuts[i].width), 0)
+    scenes = [("pack", _packet(photos[k], cuts[k]), 3.1)]
     scenes += [("hold", _hold(photos[i % n], cuts[i % n]), 2.3) for i in range(max(1, min(n, 2)))]
     girls = []
     for c in ("girl_image_1", "girl_image_2"):
