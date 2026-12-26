@@ -77,26 +77,41 @@ def _hold(photo, cut):
     return _mix(plate, front, _im("hold_mask.png", 0))
 
 
+def _body(cut, w, h):
+    """The garment's body only, in the packet's shape, so cloth fills it. None if the shape does not allow that."""
+    if cut is None:
+        return None
+    al = np.asarray(cut.getchannel("A")) > 128
+    H0, W0 = al.shape
+    cols = np.where(al[int(H0 * .10):int(H0 * .75)].mean(0) > .9)[0]
+    if len(cols) < .3 * W0:
+        return None
+    x0, x1 = int(cols[0]), int(cols[-1])
+    bh = int((x1 - x0) * h / w)
+    for y0 in range(int(H0 * .015), int(H0 * .30), max(1, H0 // 60)):
+        if y0 + bh <= H0 and al[y0:y0 + bh, x0:x1].mean() > .95:
+            im = cut.crop((x0, y0, x1, y0 + bh))
+            px = np.asarray(im)
+            base = Image.new("RGB", im.size, tuple(int(v) for v in np.median(px[px[..., 3] > 200][:, :3], 0)))
+            base.paste(im, (0, 0), im)
+            return base
+    return None
+
+
 def _packet(photo, cut):
     plate = _im("pack.jpg")
     front = plate.copy()
     w, h = int(764 * K), int(780 * K)
-    if cut is not None and cut.height > 1.1 * cut.width:
-        base = Image.new("RGB", cut.size, tuple(int(v) for v in np.median(np.asarray(cut)[np.asarray(cut)[..., 3] > 200][:, :3], 0)))
-        base.paste(cut, (0, 0), cut)
-        # "folded" look: only the body of the garment, without sleeves or empty background
-        al = np.asarray(cut.getchannel("A")) > 128
-        cols = np.where(al[int(al.shape[0] * .10):int(al.shape[0] * .75)].mean(0) > .9)[0]
-        if len(cols) > .25 * cut.width:
-            bw = cols[-1] - cols[0]; top = int(cut.height * .015)
-            base = base.crop((int(cols[0]), top, int(cols[-1]), min(cut.height, top + int(bw * h / w))))
-    else:
-        base = photo  # folded or wide product: show the whole photo, so nothing important is cut away
+    base = _body(cut, w, h)
+    if base is None:  # tilted or folded product: zoom into the middle of the real photo instead
+        r = min(photo.width / w, photo.height / h) * .74
+        cx, cy = photo.width / 2, photo.height / 2
+        base = photo.crop((int(cx - w * r / 2), int(cy - h * r / 2), int(cx + w * r / 2), int(cy + h * r / 2)))
     s = max(w / base.width, h / base.height)
     im = base.resize((max(w, round(base.width * s)), max(h, round(base.height * s))), Image.LANCZOS)
     x0, y0 = (im.width - w) // 2, (im.height - h) // 5; im = im.crop((x0, y0, x0 + w, y0 + h))
     m = Image.new("L", (w, h), 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, w - 1, h - 1), 22, fill=255); im.putalpha(m)
-    quad = np.float32([(262, 1060), (1003, 885), (1178, 1640), (447, 1838)]) * K  # inside of the tilted packet
+    quad = np.float32([(252, 1024), (996, 848), (1178, 1640), (447, 1838)]) * K  # inside of the tilted packet
     M = cv2.getPerspectiveTransform(np.float32([(0, 0), (w, 0), (w, h), (0, h)]), quad)
     plate = _place(plate, cv2.warpPerspective(_bgra(im), M, (PW, PH), flags=cv2.INTER_LINEAR), 0, 0, shadow=False)
     src = np.float32([(338, 800), (1114, 800), (1114, 1816), (338, 1816)]) * K
@@ -162,7 +177,7 @@ def make(p, imgs, out, workdir, cutout, price, keyword, track, fetch):
             print(f"  cut-out not available ({e}); using the photo"); cuts.append(None)
     n = len(photos)
     # packet: the photo that shows the garment upright (embroidery / neckline visible), else the first one
-    k = next((i for i in range(n) if cuts[i] is not None and cuts[i].height > 1.1 * cuts[i].width), 0)
+    k = next((i for i in range(n) if _body(cuts[i], 776, 990) is not None), 0)
     scenes = [("pack", _packet(photos[k], cuts[k]), 3.1)]
     scenes += [("hold", _hold(photos[i % n], cuts[i % n]), 2.3) for i in range(max(1, min(n, 2)))]
     girls = []
