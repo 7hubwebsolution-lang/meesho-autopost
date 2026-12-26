@@ -1,5 +1,5 @@
-"""Reel style "hands": hands hold the REAL product photos on a sunlit wooden wall.
-The background and hands are fixed pictures (assets/hands); the product always comes from the sheet's photos.
+"""Reel style "hands": hands hold the REAL product photos in a cosy lamp-lit room.
+The background and hands are fixed pictures (assets/room); the product always comes from the sheet's photos.
 Optional sheet columns girl_image_1 / girl_image_2: extra pictures shown at the end of the reel."""
 import io, math, random, subprocess
 from pathlib import Path
@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-A = Path(__file__).resolve().parent / "assets" / "hands"
+A = Path(__file__).resolve().parent / "assets" / "room"
 W, H, FPS = 1080, 1920, 30
 K = 1296 / 1449            # plate pixels per layout unit
 PW, PH = 1296, 2304
@@ -16,7 +16,7 @@ PW, PH = 1296, 2304
 def _im(name, flag=1):
     im = cv2.imread(str(A / name), flag)
     if im is None:
-        raise RuntimeError(f"Missing file assets/hands/{name}")
+        raise RuntimeError(f"Missing file assets/room/{name}")
     return im
 
 
@@ -61,26 +61,26 @@ def _hang(cut):
 def _hold(photo, cut):
     plate = _im("hold_bg.jpg")
     front = plate.copy()
-    hang = _hang(cut) if cut is not None else None
+    hang = None  # this room needs the full photo behind the hands
     if hang:
         im, x = hang
         plate = _place(plate, _bgra(im), x, int(540 * K))
     else:  # the photo itself, as a print held by the hands
         b = 16
-        s = min(960 * K / photo.width, 1480 * K / photo.height)
+        s = min(990 * K / photo.width, 1330 * K / photo.height)
         ph = photo.resize((int(photo.width * s), int(photo.height * s)), Image.LANCZOS)
         im = Image.new("RGB", (ph.width + 2 * b, ph.height + 2 * b), (252, 249, 243))
         im.paste(ph, (b, b))
-        if im.width < 720 * K:
-            c = Image.new("RGB", (int(760 * K), im.height), (252, 249, 243)); c.paste(im, ((c.width - im.width) // 2, 0)); im = c
-        plate = _place(plate, _bgra(im), int(731 * K - im.width / 2), int(545 * K))
+        if im.width < 900 * K:
+            c = Image.new("RGB", (int(940 * K), im.height), (252, 249, 243)); c.paste(im, ((c.width - im.width) // 2, 0)); im = c
+        plate = _place(plate, _bgra(im), int(730 * K - im.width / 2), int(728 * K))
     return _mix(plate, front, _im("hold_mask.png", 0))
 
 
 def _packet(photo, cut):
     plate = _im("pack.jpg")
     front = plate.copy()
-    x, y, w, h = [int(v * K) for v in (338, 826, 776, 990)]
+    w, h = int(764 * K), int(780 * K)
     if cut is not None and cut.height > 1.1 * cut.width:
         base = Image.new("RGB", cut.size, tuple(int(v) for v in np.median(np.asarray(cut)[np.asarray(cut)[..., 3] > 200][:, :3], 0)))
         base.paste(cut, (0, 0), cut)
@@ -96,8 +96,11 @@ def _packet(photo, cut):
     im = base.resize((max(w, round(base.width * s)), max(h, round(base.height * s))), Image.LANCZOS)
     x0, y0 = (im.width - w) // 2, (im.height - h) // 5; im = im.crop((x0, y0, x0 + w, y0 + h))
     m = Image.new("L", (w, h), 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, w - 1, h - 1), 22, fill=255); im.putalpha(m)
-    plate = _place(plate, _bgra(im), x, y, shadow=False)
-    g = _im("gloss.jpg", 0)
+    quad = np.float32([(262, 1060), (1003, 885), (1178, 1640), (447, 1838)]) * K  # inside of the tilted packet
+    M = cv2.getPerspectiveTransform(np.float32([(0, 0), (w, 0), (w, h), (0, h)]), quad)
+    plate = _place(plate, cv2.warpPerspective(_bgra(im), M, (PW, PH), flags=cv2.INTER_LINEAR), 0, 0, shadow=False)
+    src = np.float32([(338, 800), (1114, 800), (1114, 1816), (338, 1816)]) * K
+    g = cv2.warpPerspective(_im("gloss.jpg", 0), cv2.getPerspectiveTransform(src, quad), (PW, PH))
     plate = cv2.add(plate, cv2.merge([cv2.convertScaleAbs(g, alpha=.75)] * 3))
     return _mix(plate, front, _im("pack_mask.png", 0))
 
@@ -177,7 +180,7 @@ def make(p, imgs, out, workdir, cutout, price, keyword, track, fetch):
 
     def title(d):
         for t, y, s, c in (("Available on Meesho", 235, 88, "white"), (name, 345, 76, (255, 225, 60))):
-            d.text((540, y), t, font=_fit(d, t, s), fill=c, anchor="mm", stroke_width=7, stroke_fill=(50, 10, 24))
+            d.text((540, y), t, font=_fit(d, t, s), fill=c, anchor="mm", stroke_width=7, stroke_fill=(62, 36, 22))
     def end(d):
         if price:
             d.rounded_rectangle((270, 1350, 810, 1485), 67, fill=(255, 217, 51)); d.text((540, 1418), f"Only {price}", font=_font(80), fill=(64, 8, 26), anchor="mm")
