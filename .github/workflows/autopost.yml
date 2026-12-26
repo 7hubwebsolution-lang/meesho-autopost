@@ -77,6 +77,12 @@ jobs:
           path: output/
           retention-days: 7
           if-no-files-found: ignore
+      - name: Save a preview copy (test runs only)
+        if: github.event.inputs.dry_run == 'true'
+        run: |
+          mkdir -p /tmp/pv && cp output/*.mp4 /tmp/pv/ && cd /tmp/pv && git init -q -b pv && git add .
+          git -c user.name=autopost-bot -c user.email=autopost-bot@users.noreply.github.com commit -qm "Preview"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" pv:preview-${{ github.ref_name }}
       - name: Save posted list
         if: success()
         run: |
