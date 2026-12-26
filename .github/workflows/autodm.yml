@@ -1,0 +1,35 @@
+name: Auto DM link
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"      # every 5 minutes (public repo = unlimited free minutes)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: autodm
+  cancel-in-progress: false
+
+jobs:
+  dm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q requests
+      - name: Send links to people who commented
+        env:
+          IG_DM_TOKEN: ${{ secrets.IG_DM_TOKEN || secrets.IG_MUSIC_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID || '17841412828626617' }}
+          GRAPH_HOST: https://graph.facebook.com
+          DM_KEYWORD: ${{ vars.DM_KEYWORD || 'LINK' }}
+        run: python autodm.py
+      - name: Save who got a DM
+        if: always()
+        run: |
+          git config user.name "autopost-bot"
+          git config user.email "autopost-bot@users.noreply.github.com"
+          git add dm_sent.json 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "DM log $(date -u +%F_%H%M)" && git pull --rebase -q && git push)
