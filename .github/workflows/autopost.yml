@@ -9,6 +9,8 @@ on:
     - cron: "31 10 * * *"
     - cron: "31 13 * * *"
     - cron: "1 16 * * *"
+    - cron: "3 12 28 12 *"    # extra slot for 28 Dec, 5:33 pm IST
+    - cron: "33 17 28 12 *"   # extra slot for 28 Dec, 11:03 pm IST
   workflow_dispatch: # lets you press "Run workflow" to post right now
     inputs:
       dry_run:
