@@ -1,0 +1,86 @@
+name: Meesho Instagram Autopost
+
+on:
+  schedule:
+    # times are UTC (IST = UTC + 5:30)
+    # 5 reels a day (IST): 10:01 am, 1:01 pm, 4:01 pm, 7:01 pm, 9:31 pm
+    - cron: "31 4 * * *"
+    - cron: "31 7 * * *"
+    - cron: "31 10 * * *"
+    - cron: "31 13 * * *"
+    - cron: "1 16 * * *"
+  workflow_dispatch: # lets you press "Run workflow" to post right now
+    inputs:
+      dry_run:
+        description: "Test only (make the post, don't publish)"
+        type: boolean
+        default: false
+      product:
+        description: "Re-post this product (name or Meesho link). Leave empty for the next product."
+        type: string
+        default: ""
+
+permissions:
+  contents: write # needed to save posted.json back to the repo
+
+concurrency:
+  group: autopost
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ffmpeg
+        id: ffmpeg
+        continue-on-error: true
+        uses: FedericoCarboni/setup-ffmpeg@v3
+      - name: Install ffmpeg (backup, if the download above failed)
+        if: steps.ffmpeg.outcome == 'failure'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Cache AI models (cut-out + person check)
+        uses: actions/cache@v4
+        with:
+          path: assets/models
+          key: models-v1
+      - name: Install Python packages
+        run: pip install -q -r requirements.txt
+      - name: Make and publish post
+        env:
+          DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
+          SHEET_CSV_URL: ${{ secrets.SHEET_CSV_URL || 'https://docs.google.com/spreadsheets/d/1r_jlvv5E9kZjAN40OK_GbvY1q99dIdmK9NYOPaLXdQY/export?format=csv' }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID || '17841412828626617' }}
+          GRAPH_HOST: https://graph.facebook.com
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_MUSIC_TOKEN: ${{ secrets.IG_MUSIC_TOKEN }}
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASS: ${{ secrets.FTP_PASS }}
+          FTP_DIR: ${{ vars.FTP_DIR || '.' }}
+          PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL || 'https://7hubwebsolution.com/ig-media' }}
+          DM_KEYWORD: ${{ vars.DM_KEYWORD || 'LINK' }}
+          FORMAT_MODE: ${{ vars.FORMAT_MODE || 'reel' }}
+          MUSIC: ${{ vars.MUSIC || 'local' }}
+          FORCE_PRODUCT: ${{ github.event.inputs.product || '' }}
+          MUSIC_QUERY: ${{ vars.MUSIC_QUERY || 'Dilruba Dilnasheen' }}
+        run: python run_hands.py
+      - name: Keep a copy of the post (Actions > run > Artifacts)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: post-${{ github.run_number }}
+          path: output/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Save posted list
+        if: success()
+        run: |
+          git config user.name "autopost-bot"
+          git config user.email "autopost-bot@users.noreply.github.com"
+          git add posted.json 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "Posted $(date -u +%F_%H%M)" && git pull --rebase -q && git push)
